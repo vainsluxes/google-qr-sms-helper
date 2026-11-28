@@ -1,13 +1,14 @@
 {
   "manifest_version": 3,
-  "name": "Google QR 自动降级短信助手",
-  "version": "1.1.0",
-  "description": "自动识别 Google 验证二维码、注入 [3,null,4] 降级状态，并在全链路 (含 batchexecute 提交验证码接口) 保持 iPad Mini 环境",
+  "name": "Google QR to SMS Helper",
+  "version": "2.1.0",
+  "description": "Opt-in helper that switches Google's cross-device QR verification to SMS input: in-page downgrade RPCs, Issue #61 parser fallbacks, and scoped UA spoofing during the active downgrade window only.",
   "permissions": [
     "declarativeNetRequest",
     "declarativeNetRequestWithHostAccess",
     "scripting",
-    "storage"
+    "storage",
+    "tabs"
   ],
   "host_permissions": [
     "https://accounts.google.com/*",
@@ -17,11 +18,10 @@
   "background": {
     "service_worker": "background.js"
   },
+  "action": {},
   "content_scripts": [
     {
-      "matches": [
-        "https://accounts.google.com/*"
-      ],
+      "matches": ["https://accounts.google.com/*"],
       "js": ["ua_spoof.js"],
       "run_at": "document_start",
       "world": "MAIN"
@@ -31,8 +31,14 @@
         "https://accounts.google.com/*",
         "https://console.cloud.google.com/*"
       ],
-      "js": ["content.js"],
+      "js": ["qr-core.js", "content.js"],
       "run_at": "document_idle"
+    }
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": ["qr-core.js"],
+      "matches": ["https://accounts.google.com/*"]
     }
   ]
 }

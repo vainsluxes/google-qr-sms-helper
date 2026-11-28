@@ -1,125 +1,274 @@
+/**
+ * content.js — floating control panel + opt-in auto flow (v2.1.0).
+ *
+ * Pages handled:
+ *   - console.cloud.google.com          : auto/manual Cloud Shell Verify click
+ *   - /v3/signin/challenge/iap/qrcode   : QR extraction + in-page downgrade
+ *   - /uplevelingstep/selection         : auto-pick SMS radio once, focus phone input
+ *
+ * Anti-hijack guarantee: automatic actions only run when an opt-in session
+ * flag (autoRunEnabled + autoRunExpiresAt, set by the toolbar action) is
+ * active. Normal browsing is never touched when the flag is absent.
+ */
+
 (() => {
-  // 只在 Cloud Shell 页面或二维码页面挂载面板，进入选择框/验证码输入页后完全不干预页面，防止任何误跳转
-  const isCloudConsole = location.hostname === "console.cloud.google.com";
-  const isQrPage = location.pathname.includes("/challenge/iap/qrcode");
-  if (!isCloudConsole && !isQrPage) {
+  'use strict';
+
+  const isCloudConsole = location.hostname === 'console.cloud.google.com';
+  const isQrPage = location.pathname.includes('/challenge/iap/qrcode');
+  const isSelectionPage = location.pathname.includes('/uplevelingstep/selection');
+  if (!isCloudConsole && !isQrPage && !isSelectionPage) {
     return;
   }
 
-  const panel = document.createElement("div");
-  panel.style.cssText = "position:fixed;bottom:20px;right:20px;z-index:999999;background:#1a73e8;color:#fff;padding:12px 16px;border-radius:10px;box-shadow:0 4px 16px rgba(0,0,0,0.25);font-family:system-ui,sans-serif;font-size:13px;display:flex;flex-direction:column;gap:8px;min-width:240px;max-width:320px;";
-  
-  const title = document.createElement("div");
-  title.style.cssText = "font-weight:600;font-size:14px;display:flex;justify-content:space-between;align-items:center;";
-  title.textContent = "⚡ Google 验证降级助手 v1.1";
+  // ---- opt-in auto-run flag helpers -------------------------------------
+  async function getAutoRun() {
+    try {
+      const st = await chrome.storage.local.get(['autoRunEnabled', 'autoRunExpiresAt', 'qrAttempts']);
+      const alive = st.autoRunEnabled && Date.now() < (st.autoRunExpiresAt || 0);
+      return { active: !!alive, attempts: st.qrAttempts || 0 };
+    } catch (e) {
+      return { active: false, attempts: 0 };
+    }
+  }
+
+  async function clearAutoRun() {
+    try {
+      await chrome.storage.local.set({ autoRunEnabled: false, qrAttempts: 0 });
+    } catch (e) { /* storage unavailable */ }
+  }
+
+  async function bumpAttempt() {
+    try {
+      const st = await chrome.storage.local.get(['qrAttempts']);
+      await chrome.storage.local.set({ qrAttempts: (st.qrAttempts || 0) + 1 });
+      return (st.qrAttempts || 0) + 1;
+    } catch (e) {
+      return 1;
+    }
+  }
+
+  // ---- selection page: single auto-pick, no loops ------------------------
+  if (isSelectionPage) {
+    (async () => {
+      const auto = await getAutoRun();
+      if (!auto.active) return;
+      const radio = document.querySelector(
+        'input[type=radio][value*="TEXT"], li[data-idv-id*="TEXT"], div[data-idx*="SMS"]'
+      ) || Array.from(document.querySelectorAll('label, li')).find((el) =>
+        /text message|sms|pesan teks/i.test(el.textContent || '')
+      );
+      if (radio) {
+        radio.click();
+        await clearAutoRun();
+        setTimeout(() => {
+          const next = document.querySelector('button[jsname="LgbsSe"], button#next');
+          if (next) next.click();
+          setTimeout(() => {
+            const tel = document.querySelector('input[type=tel], input[autocomplete=tel]');
+            if (tel) tel.focus();
+          }, 1500);
+        }, 600);
+      } else {
+        // SMS option not offered on this page — stop automatically.
+        await clearAutoRun();
+      }
+    })();
+    return;
+  }
+
+  // ---- floating panel ----------------------------------------------------
+  const panel = document.createElement('div');
+  panel.style.cssText =
+    'position:fixed;bottom:20px;right:20px;z-index:999999;background:#1a73e8;color:#fff;padding:12px 16px;border-radius:10px;box-shadow:0 4px 16px rgba(0,0,0,0.25);font-family:system-ui,sans-serif;font-size:13px;display:flex;flex-direction:column;gap:8px;min-width:240px;max-width:320px;';
+
+  const title = document.createElement('div');
+  title.style.cssText = 'font-weight:600;font-size:14px;';
+  title.textContent = 'Google QR->SMS Helper v2.1';
   panel.appendChild(title);
 
-  const statusEl = document.createElement("div");
-  statusEl.style.cssText = "font-size:12px;color:#e8f0fe;word-break:break-word;line-height:1.4;";
+  const statusEl = document.createElement('div');
+  statusEl.style.cssText = 'font-size:12px;color:#e8f0fe;word-break:break-word;line-height:1.4;';
   panel.appendChild(statusEl);
 
-  const btn = document.createElement("button");
-  btn.style.cssText = "background:#fff;color:#1a73e8;border:none;padding:8px 12px;border-radius:6px;font-weight:600;cursor:pointer;font-size:13px;";
+  const btn = document.createElement('button');
+  btn.style.cssText =
+    'background:#fff;color:#1a73e8;border:none;padding:8px 12px;border-radius:6px;font-weight:600;cursor:pointer;font-size:13px;';
   panel.appendChild(btn);
+
+  const resetBtn = document.createElement('button');
+  resetBtn.style.cssText =
+    'background:rgba(255,255,255,0.15);color:#fff;border:none;padding:6px 10px;border-radius:6px;cursor:pointer;font-size:12px;';
+  resetBtn.textContent = 'Reset UA spoof';
+  resetBtn.onclick = async () => {
+    try { await chrome.runtime.sendMessage({ action: 'resetUaSpoof' }); } catch (e) {}
+    statusEl.textContent = 'UA spoof rules cleared.';
+  };
+  panel.appendChild(resetBtn);
 
   document.body.appendChild(panel);
 
+  // ---- Cloud Console: shell icon + Verify click --------------------------
   if (isCloudConsole) {
-    statusEl.textContent = "第一步：点击右上角终端图标 [>_] 唤出 Verify 弹窗，或点下方按钮自动唤起";
-    btn.textContent = "1. 自动点击 Cloud Shell 终端图标";
-    btn.onclick = () => {
-      const shellBtn = document.querySelector('button[aria-label*="Cloud Shell"], button[mattooltip*="Cloud Shell"], [id*="cloudshell"]');
-      if (shellBtn) {
-        shellBtn.click();
-        statusEl.textContent = "✅ 已点击终端图标，等待底部弹出 Verify 按钮...";
-        setTimeout(() => {
-          const allBtns = Array.from(document.querySelectorAll("button, a"));
-          const verifyBtn = allBtns.find(b => b.textContent.trim() === "Verify");
-          if (verifyBtn) {
-            verifyBtn.click();
-            statusEl.textContent = "✅ 已自动点击 Verify 按钮！";
-          }
-        }, 2500);
+    (async () => {
+      const auto = await getAutoRun();
+      if (auto.active) {
+        statusEl.textContent = 'Auto mode active: clicking Cloud Shell terminal icon...';
+        autoClickShell(true);
       } else {
-        statusEl.textContent = "⚠️ 未找到终端按钮，请手动点击右上角 [>_] 图标";
+        statusEl.textContent = 'Step 1: open the terminal [>_] icon to reveal the Verify button.';
+        btn.textContent = '1. Click Cloud Shell terminal icon';
+        btn.onclick = () => autoClickShell(false);
       }
-    };
-  } else if (isQrPage) {
-    statusEl.textContent = "已检测到二维码验证页，点击下方按钮一键注入 [3,null,4] 并跳入选择页";
-    btn.textContent = "⚡ 一键降级到短信选择框";
-    btn.onclick = runDowngrade;
+    })();
+
+    function autoClickShell(isAuto) {
+      const shellBtn = document.querySelector(
+        'button[aria-label*="Cloud Shell"], button[mattooltip*="Cloud Shell"], [id*="cloudshell"]'
+      );
+      if (!shellBtn) {
+        statusEl.textContent = isAuto
+          ? 'Auto: terminal icon not found yet, retrying once in 4s...'
+          : 'Terminal icon not found, click [>_] manually.';
+        if (isAuto) setTimeout(() => autoClickShell(true), 4000);
+        return;
+      }
+      shellBtn.click();
+      statusEl.textContent = 'Terminal icon clicked, waiting for Verify button...';
+      setTimeout(() => {
+        const verifyBtn = Array.from(document.querySelectorAll('button, a')).find(
+          (b) => (b.textContent || '').trim() === 'Verify'
+        );
+        if (verifyBtn) {
+          verifyBtn.click();
+          statusEl.textContent = 'Verify clicked! Opening QR flow...';
+        } else if (isAuto) {
+          statusEl.textContent = 'Auto: Verify button not found.';
+        }
+      }, 2500);
+    }
+    return;
   }
 
+  // ---- QR page: extraction + downgrade ------------------------------------
   async function extractQrUrlFromPage() {
-    if ("BarcodeDetector" in window) {
-      const detector = new BarcodeDetector({ formats: ["qr_code"] });
-      const mediaEls = Array.from(document.querySelectorAll("img, canvas"));
+    // Text/HTML first (works everywhere, incl. Linux Chromium without BarcodeDetector)
+    const bodyText = document.body.innerText || '';
+    const shortMatch = bodyText.match(/g\.co\/verify\/[A-Za-z0-9_-]+/);
+    if (shortMatch) return 'https://' + shortMatch[0];
+
+    const html = document.documentElement.innerHTML;
+    const decoded = html.replace(/\\u003d/g, '=').replace(/\\u0026/g, '&');
+    const m =
+      decoded.match(/https:\/\/accounts\.google\.com\/devicephoneverification\/begin\?[^"'\s<>]+/) ||
+      decoded.match(/https:\/\/accounts\.google\.com\/devicephoneverification\/begin\?[^"'\s<>]+/i);
+    if (m) return m[0];
+
+    // BarcodeDetector fallback (ChromeOS/Android/macOS)
+    if ('BarcodeDetector' in window) {
+      const detector = new BarcodeDetector({ formats: ['qr_code'] });
+      const mediaEls = Array.from(document.querySelectorAll('img, canvas'));
       for (const el of mediaEls) {
         try {
           if (el.clientWidth > 80 && el.clientHeight > 80) {
-            const c = document.createElement("canvas");
+            const c = document.createElement('canvas');
             c.width = el.naturalWidth || el.clientWidth || 300;
             c.height = el.naturalHeight || el.clientHeight || 300;
-            const ctx = c.getContext("2d");
-            ctx.fillStyle = "#fff";
+            const ctx = c.getContext('2d');
+            ctx.fillStyle = '#fff';
             ctx.fillRect(0, 0, c.width, c.height);
             ctx.drawImage(el, 0, 0, c.width, c.height);
             const codes = await detector.detect(c);
-            if (codes && codes.length > 0 && codes[0].rawValue) {
-              return codes[0].rawValue;
-            }
+            if (codes && codes.length > 0 && codes[0].rawValue) return codes[0].rawValue;
           }
-        } catch (e) {}
+        } catch (e) { /* skip element */ }
       }
     }
-    const bodyText = document.body.innerText || "";
-    const shortMatch = bodyText.match(/g\.co\/verify\/[A-Za-z0-9_-]+/);
-    if (shortMatch) {
-      return "https://" + shortMatch[0];
-    }
-    const html = document.documentElement.innerHTML;
-    const m = html.match(/https:\/\/accounts\.google\.com\/devicephoneverification\/begin\?[^"'\s<>]+/);
-    if (m) return m[0].replace(/\\u003d/g, "=").replace(/\\u0026/g, "&");
-    throw new Error("未能在当前页面识别到二维码，请确认二维码图片已加载");
+    throw new Error('No QR / verify link found on this page. Make sure the QR image finished loading.');
   }
 
-  async function runDowngrade() {
+  async function runDowngrade(isAuto) {
+    const auto = await getAutoRun();
+    if (isAuto && (!auto.active || auto.attempts >= 1)) {
+      if (isAuto) {
+        statusEl.textContent = 'Auto: attempt cap reached or session expired. Use the manual button.';
+        await clearAutoRun();
+      }
+      return;
+    }
     try {
       btn.disabled = true;
-      btn.textContent = "正在识别二维码...";
+      btn.textContent = 'Extracting QR...';
       const qrUrl = await extractQrUrlFromPage();
-      statusEl.textContent = "已提取二维码，正在后台注入 [3,null,4]...";
+      statusEl.textContent = 'QR captured, running in-page downgrade (MypxBd -> consent -> YDtwf)...';
 
-      const res = await chrome.runtime.sendMessage({ action: "downgradeQr", qrUrl });
-      if (!res || !res.ok) {
-        throw new Error(res ? res.error : "后台请求失败");
+      // Enable scoped UA spoof for the downgrade window (PR #13)
+      try { await chrome.runtime.sendMessage({ action: 'enableUaSpoof' }); } catch (e) {}
+
+      // Ask service worker to run qr-core (SW fallback) — in-page first
+      let res = null;
+      try {
+        res = await chrome.runtime.sendMessage({ action: 'downgradeQr', qrUrl });
+      } catch (e) { res = null; }
+      if (!res) {
+        // In-page same-origin fallback (PR #51)
+        res = await window.qrCore.qrRunDowngrade(qrUrl);
       }
-      if (!res.ydResp.includes("[3,null,4]")) {
-        statusEl.textContent = "⚠️ 服务端返回: " + res.ydResp.slice(0, 80);
+      if (!res || !res.ok) {
+        const stage = res ? res.stage : 'unknown';
+        const detail = res && res.detail ? ` (${res.detail})` : '';
+        if (isAuto) {
+          await bumpAttempt();
+          statusEl.textContent = `Auto failed at ${stage}${detail}. Manual retry available below.`;
+        } else {
+          statusEl.textContent = `Failed at ${stage}${detail}.`;
+        }
         btn.disabled = false;
-        btn.textContent = "重试一键降级";
+        btn.textContent = 'Retry downgrade';
         return;
       }
 
-      statusEl.textContent = "✅ [3,null,4] 注入成功！正在跳转短信验证页...";
+      statusEl.textContent = 'SMS downgrade accepted, redirecting to selection page...';
+      await clearAutoRun();
       const params = new URLSearchParams(location.search);
-      let cont = params.get("continue") || "";
-      let targetUrl = "";
-
-      if (cont && cont.startsWith("https://accounts.google.com/uplevelingstep/")) {
-        cont = cont.replace(/&idv_xdevice=[^&]*/g, "");
-        cont = cont.replace(/([?&])authuser(&|$)/, "$1authuser=0$2");
-        targetUrl = cont + "&idv_xdevice=1";
+      let cont = params.get('continue') || '';
+      let targetUrl;
+      if (cont && cont.startsWith('https://accounts.google.com/uplevelingstep/')) {
+        cont = cont.replace(/&idv_xdevice=[^&]*/g, '');
+        cont = cont.replace(/([?&])authuser(&|$)/, '$1authuser=0$2');
+        targetUrl = cont + '&idv_xdevice=1';
       } else {
-        // 普通登录入口：去掉 /qrcode，保留并清洗当前参数后追加 &idv_xdevice=1
-        targetUrl = location.href.replace("/challenge/iap/qrcode", "/challenge/iap");
-        targetUrl = targetUrl.replace(/&idv_xdevice=[^&]*/g, "") + "&idv_xdevice=1";
+        targetUrl = location.href.replace('/challenge/iap/qrcode', '/challenge/iap');
+        targetUrl = targetUrl.replace(/&idv_xdevice=[^&]*/g, '') + '&idv_xdevice=1';
       }
       location.replace(targetUrl);
     } catch (e) {
-      statusEl.textContent = "❌ " + e.message;
+      statusEl.textContent = 'Error: ' + e.message;
       btn.disabled = false;
-      btn.textContent = "重试一键降级";
+      btn.textContent = 'Retry downgrade';
     }
   }
+
+  (async () => {
+    const auto = await getAutoRun();
+    if (auto.active && auto.attempts < 1) {
+      statusEl.textContent = 'Auto mode active (1 attempt max).';
+      btn.textContent = 'Auto running...';
+      btn.disabled = true;
+      await bumpAttempt();
+      runDowngrade(true);
+    } else {
+      statusEl.textContent = 'QR page detected. Inject [3,null,4] and switch to SMS input.';
+      btn.textContent = 'Downgrade to SMS input';
+      btn.onclick = () => runDowngrade(false);
+    }
+  })();
+
+  // Load shared core into the page context for in-page fallback.
+  try {
+    const s = document.createElement('script');
+    s.src = chrome.runtime.getURL('qr-core.js');
+    s.onload = () => s.remove();
+    document.head.appendChild(s);
+  } catch (e) { /* qr-core injection failed; SW path still available */ }
 })();
